@@ -83,6 +83,10 @@
     const date = new Date(timestamp);
     return Number.isNaN(date.getTime()) ? null : date;
   }
+  function eventEnded(record) {
+    const end = eventDate(record?.end_at) || eventDate(record?.start_at);
+    return Boolean(end && end < new Date());
+  }
   function formatDate(value, withTime = false) {
     const date = eventDate(value);
     if (!date) return '';
@@ -329,7 +333,8 @@
 
   function showDetails(record, kind, trigger) {
     if (!dialog || !detail) return;
-    activeRegistration = kind === 'events' ? record.registration_slug || '' : '';
+    const ended = kind === 'events' && eventEnded(record);
+    activeRegistration = kind === 'events' && !ended ? record.registration_slug || '' : '';
     if (kind === 'projects' && record.participation_form === chapelHash.slice(1)) {
       activeRegistration = chapelHash;
       dialog.classList.add('is-registration');
@@ -343,12 +348,14 @@
     if (cover) detail.append(cover);
     const eyebrow = activeRegistration ? 'Confirmação de presença' : recordMeta(record, kind);
     detail.append(element('p', 'content-detail-eyebrow', eyebrow));
+    if (ended) detail.append(element('p', 'event-ended-badge', 'Evento encerrado'));
     const title = element('h2', '', record.title);
     title.id = 'content-dialog-title';
     detail.append(title);
     if (record.description) detail.append(element('p', 'content-detail-description', record.description));
     const facts = element('dl', 'content-detail-facts');
     if (kind === 'events') {
+      if (ended) fact(facts, 'Situação', 'Encerrado. Obrigado a todos que participaram!');
       fact(facts, 'Quando', formatDate(record.start_at, true));
       fact(facts, 'Até', formatDate(record.end_at, true));
       fact(facts, 'Onde', record.location);
@@ -446,7 +453,8 @@
     const article = element('article', 'content-card');
     const button = element('button');
     button.type = 'button';
-    const registration = kind === 'events' && record.registration_slug;
+    const ended = kind === 'events' && eventEnded(record);
+    const registration = kind === 'events' && record.registration_slug && !ended;
     const chapel = kind === 'projects' && record.participation_form === chapelHash.slice(1);
     button.setAttribute('aria-label', registration ? `Confirmar presença: ${record.title}` : `Conheça ${record.title}`);
     const art = element('div', `content-card-art${kind === 'events' ? ' is-poster' : ''}`);
@@ -459,8 +467,7 @@
     const copy = element('div', 'content-card-copy');
     copy.append(element('span', 'content-card-meta', recordMeta(record, kind)), element('h3', '', record.title));
     if (kind === 'companies' && record.is_group) copy.append(element('span', 'content-card-detail', 'Grupo Ramilos'));
-    const eventEnd = eventDate(record.end_at) || eventDate(record.start_at);
-    if (kind === 'events' && eventEnd && eventEnd < new Date()) copy.append(element('span', 'content-card-detail', 'Já aconteceu'));
+    if (ended) copy.append(element('span', 'event-ended-badge', 'Evento encerrado'));
     if (registration || chapel) {
       const cta = element('span', 'event-card-rsvp', chapel ? 'Participar da homenagem' : 'Confirmar presença');
       cta.append(icon('arrow-right'));

@@ -504,6 +504,14 @@ def create_app(test_config=None):
                 return value
         raise APIError("Envie uma imagem pelo painel ou use uma foto existente do site.")
 
+    def event_has_ended(data):
+        moment = data.get("end_at") or data.get("start_at")
+        try:
+            end = datetime.fromisoformat(moment).replace(tzinfo=ZoneInfo("America/Fortaleza"))
+        except (TypeError, ValueError):
+            return False
+        return end < datetime.now(ZoneInfo("America/Fortaleza"))
+
     def registration_event(slug):
         return connection().execute(
             "SELECT id, data FROM records WHERE kind='events' AND deleted=0 "
@@ -639,6 +647,8 @@ def create_app(test_config=None):
             event = registration_event(slug)
             if not event or not json.loads(event["data"]).get("published"):
                 raise APIError("Confirmações indisponíveis para este evento.", 404)
+            if event_has_ended(json.loads(event["data"])):
+                raise APIError("Este evento já aconteceu. As confirmações estão encerradas.", 409)
             db.execute(
                 "INSERT INTO event_rsvps(event_id,participant_key,name,enterprise,created_at,owner_phone) "
                 "VALUES (?,?,?,?,?,?) ON CONFLICT(event_id,participant_key) DO UPDATE "

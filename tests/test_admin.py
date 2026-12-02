@@ -691,3 +691,16 @@ def test_survey_is_anonymous_validated_and_aggregated(configured):
     }).status_code == 400
     assert client.delete(f"/api/admin/surveys/{created.json['id']}", headers=headers).status_code == 200
     assert public.get("/api/public/surveys/outra-pesquisa").status_code == 404
+
+
+def test_past_event_stops_accepting_rsvps(configured):
+    app, password = configured
+    client, headers = login(app, password)
+    created = client.post("/api/admin/events", headers=headers, json={
+        "title": "Reunião passada", "city": "Tianguá", "registration_slug": "reuniao-passada",
+        "start_at": "2026-01-10T19:30", "published": True,
+    })
+    assert created.status_code == 201, created.json
+    reply = app.test_client().post("/api/public/events/reuniao-passada/rsvp", headers={"Origin": "http://localhost"},
+                                   json={"name": "Ana", "enterprise": "Pousada", "owner_phone": "88999990000"})
+    assert reply.status_code == 409

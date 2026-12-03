@@ -704,3 +704,82 @@ def test_past_event_stops_accepting_rsvps(configured):
     reply = app.test_client().post("/api/public/events/reuniao-passada/rsvp", headers={"Origin": "http://localhost"},
                                    json={"name": "Ana", "enterprise": "Pousada", "owner_phone": "88999990000"})
     assert reply.status_code == 409
+
+
+def demand_form(**overrides):
+    data = {"name": "Maria da Pousada", "phone": "(88) 99999-1234", "enterprise": "", "city": "Tianguá",
+            "location": "Rua do Mirante", "category": "infraestrutura", "title": "Buraco na rua de acesso",
+            "description": "A rua de acesso à pousada está com buracos grandes desde maio.", "urgency": "alta", "consent": True}
+    data.update(overrides)
+    return data
+
+
+def photo_bytes(fmt="JPEG"):
+    buffer = io.BytesIO()
+    Image.new("RGB", (2400, 1200), "#556b2f").save(buffer, fmt)
+    return buffer.getvalue()
+
+
+def test_demands_are_private_numbered_and_followed_up(configured):
+    import json as _json
+    app, password = configured
+    public = app.test_client()
+    origin = {"Origin": "http://localhost"}
+    form = public.get("/api/public/demands/form").json
+    assert form["whatsapp"] == "5588992410722"
+    assert form["open"] and "status" not in form and {item["key"] for item in form["categories"]} >= {"infraestrutura", "emprego", "capacitacao", "tecnologia"}
+
+    def send(data, photos=(), headers=origin):
+        body = {"data": _json.dumps(data)}
+        if photos:
+            body["photos"] = [(io.BytesIO(content), f"foto{index}.jpg") for index, content in enumerate(photos)]
+        return public.post("/api/public/demands", data=body, headers=headers, content_type="multipart/form-data")
+
+    assert send(demand_form(), headers={}).status_code == 403
+    assert send(demand_form(name="")).status_code == 400
+    assert send(demand_form(phone="1234")).status_code == 400
+    assert send(demand_form(consent=False)).status_code == 400
+    assert send(demand_form(category="nada")).status_code == 400
+    assert send(demand_form(admin=True)).status_code == 400
+    assert send(demand_form(), photos=[b"not an image"]).status_code == 400
+    assert send(demand_form(), photos=[photo_bytes()] * 4).status_code == 400
+
+    first = send(demand_form(), photos=[photo_bytes(), photo_bytes("PNG")])
+    assert first.status_code == 201, first.json
+    second = send(demand_form(enterprise="Café da Serra", category="capacitacao", urgency="baixa"))
+    year = first.json["protocol"].split("-")[1]
+    assert first.json["protocol"] == f"DEM-{year}-0001" and second.json["protocol"] == f"DEM-{year}-0002"
+    assert set(first.json) == {"ok", "protocol"}
+
+    assert public.get("/api/admin/demands").status_code == 401
+    client, headers = login(app, password)
+    listed = client.get("/api/admin/demands").json
+    assert listed["link"].endswith("/demandas/") and len(listed["demands"]) == 2
+    demand = next(item for item in listed["demands"] if item["protocol"].endswith("0001"))
+    assert demand["phone"] == "88999991234" and demand["status"] == "nova" and demand["priority"] == "alta"
+    assert len(demand["photos"]) == 2
+    photo = demand["photos"][0]
+    assert public.get(f"/api/admin/demand-photos/{photo}").status_code == 401
+    assert public.get(f"/media/{photo}").status_code == 404
+    image = client.get(f"/api/admin/demand-photos/{photo}")
+    assert image.status_code == 200 and image.mimetype == "image/webp"
+    assert max(Image.open(io.BytesIO(image.data)).size) <= 1800
+
+    url = f"/api/admin/demands/{demand['id']}"
+    assert client.patch(url, json={"status": "voando"}, headers=headers).status_code == 400
+    updated = client.patch(url, json={"status": "encaminhada", "assigned_to": "Secretaria de Infraestrutura",
+                                      "note": "Liguei para a secretaria."}, headers=headers).json
+    assert updated["status"] == "encaminhada" and updated["assigned_to"] == "Secretaria de Infraestrutura"
+    bodies = [note["body"] for note in updated["notes"]]
+    assert "Liguei para a secretaria." in bodies and any("Encaminhada" in body for body in bodies)
+    assert client.get("/api/admin/demands").json["demands"][1]["note_count"] in (0, 1)
+
+    assert client.patch("/api/admin/demands-settings", json={"open": False}, headers=headers).json == {"open": False}
+    assert public.get("/api/public/demands/form").json["open"] is False
+    assert send(demand_form()).status_code == 409
+    assert client.get("/api/admin/demands/qr.svg").data.startswith(b"<svg")
+
+    assert client.delete(url, headers=headers).status_code == 200
+    assert client.get(url).status_code == 404
+    assert client.get(f"/api/admin/demand-photos/{photo}").status_code == 404
+    assert public.get("/demandas/").status_code == 200

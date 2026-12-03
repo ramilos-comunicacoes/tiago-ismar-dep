@@ -82,6 +82,8 @@ def connection():
 def initialize_database(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     (data_dir / "uploads").mkdir(exist_ok=True, mode=0o700)
+    # Demand photos are private: served only to the signed-in panel, never under /media/.
+    (data_dir / "demand-photos").mkdir(exist_ok=True, mode=0o700)
     db = sqlite3.connect(data_dir / "content.sqlite3", timeout=30)
     db.execute("PRAGMA journal_mode = WAL")
     db.executescript("""
@@ -136,6 +138,17 @@ def initialize_database(data_dir):
             answers TEXT NOT NULL, answered_on TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS survey_responses_survey ON survey_responses(survey_id);
+        CREATE TABLE IF NOT EXISTS demands (
+            id TEXT PRIMARY KEY, protocol TEXT NOT NULL UNIQUE, data TEXT NOT NULL,
+            status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            deleted INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS demands_listing ON demands(deleted, created_at);
+        CREATE TABLE IF NOT EXISTS demand_notes (
+            id INTEGER PRIMARY KEY, demand_id TEXT NOT NULL REFERENCES demands(id),
+            kind TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS demand_notes_demand ON demand_notes(demand_id);
         CREATE TABLE IF NOT EXISTS audit (
             id INTEGER PRIMARY KEY, user_id INTEGER, action TEXT NOT NULL,
             target TEXT NOT NULL, happened_at TEXT NOT NULL
@@ -168,6 +181,32 @@ def initialize_database(data_dir):
                                (secrets.token_hex(12), slug, json.dumps(entry, ensure_ascii=False), utc_now(), utc_now()))
             db.execute("INSERT INTO metadata VALUES ('survey_seed_version','1')")
     db.close()
+
+
+DEMAND_CATEGORIES = {
+    "infraestrutura": "Infraestrutura e vias",
+    "emprego": "Emprego e mão de obra",
+    "capacitacao": "Capacitação e cursos",
+    "tecnologia": "Sistemas e tecnologia",
+    "turismo": "Turismo e divulgação",
+    "licencas": "Licenças e burocracia",
+    "seguranca": "Segurança",
+    "credito": "Crédito e financiamento",
+    "meio_ambiente": "Meio ambiente e limpeza",
+    "outros": "Outros",
+}
+DEMAND_URGENCY = {"baixa": "Pode esperar", "media": "Importante", "alta": "Urgente"}
+DEMAND_STATUS = {
+    "nova": "Nova", "analise": "Em análise", "encaminhada": "Encaminhada",
+    "andamento": "Em andamento", "resolvida": "Resolvida", "arquivada": "Arquivada",
+}
+DEMAND_PHOTOS = 3
+DEMAND_PHOTO_BYTES = 6 * 1024 * 1024
+DEMAND_PHOTO_NAME = re.compile(r"[a-f0-9]{32}\.webp")
+DEMAND_CITIES = (
+    "Tianguá", "Ubajara", "Viçosa do Ceará", "Guaraciaba do Norte", "São Benedito", "Ibiapina",
+    "Croatá", "Ipu", "Carnaubal", "Frecheirinha", "Outra cidade",
+)
 
 
 SURVEY_TYPES = {"single", "multiple", "scale", "text"}
@@ -1264,6 +1303,258 @@ def create_app(test_config=None):
             response.headers["Content-Disposition"] = f'attachment; filename="qrcode-{row["slug"]}.{extension}"'
         return response
 
+    # Demands: business owners report a need (street, jobs, training, systems...) and the team
+    # follows it up in the panel. Contact data and photos stay private to the signed-in panel.
+    def demands_open():
+        row = connection().execute("SELECT value FROM metadata WHERE key='demands_open'").fetchone()
+        return row is None or row[0] == "1"
+
+    def demands_link():
+        origin = request.host_url.rstrip("/") if app.config["DEV_MODE"] or app.testing else app.config["PUBLIC_ORIGIN"].rstrip("/")
+        return f"{origin}/demandas/"
+
+    def demand_options():
+        return {
+            "categories": [{"key": key, "label": label} for key, label in DEMAND_CATEGORIES.items()],
+            "urgency": [{"key": key, "label": label} for key, label in DEMAND_URGENCY.items()],
+            "status": [{"key": key, "label": label} for key, label in DEMAND_STATUS.items()],
+            "cities": list(DEMAND_CITIES),
+        }
+
+    def demand_phone(value):
+        value = text_field(value, "WhatsApp ou telefone", 32, required=True)
+        digits = re.sub(r"\D", "", value)
+        if digits.startswith("55") and len(digits) in (12, 13):
+            digits = digits[2:]
+        if not re.fullmatch(r"[1-9][0-9](?:9?[0-9]{8})", digits):
+            raise APIError("Informe o WhatsApp ou telefone com DDD, por exemplo (88) 99999-9999.")
+        return digits
+
+    def demand_photo(incoming):
+        contents = incoming.read(DEMAND_PHOTO_BYTES + 1)
+        if len(contents) > DEMAND_PHOTO_BYTES:
+            raise APIError("Cada foto deve ter no máximo 6 MB.", 413)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                image = Image.open(io.BytesIO(contents))
+                if image.format not in {"JPEG", "PNG", "WEBP"} or getattr(image, "n_frames", 1) != 1:
+                    raise APIError("Envie fotos em JPEG, PNG ou WebP.")
+                image.load()
+                image = ImageOps.exif_transpose(image)
+                image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+                image = image.convert("RGB")
+                buffer = io.BytesIO()
+                # Re-encoding drops EXIF, including any GPS position stored by the phone.
+                image.save(buffer, "WEBP", quality=82, method=4)
+        except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+            raise APIError("Não foi possível ler uma das fotos. Use JPEG, PNG ou WebP.") from None
+        return buffer.getvalue()
+
+    def demand_row(demand_id):
+        row = connection().execute("SELECT * FROM demands WHERE id=? AND deleted=0", (demand_id,)).fetchone()
+        if row is None:
+            raise APIError("Demanda não encontrada.", 404)
+        return row
+
+    def demand_item(row, notes=None):
+        item = {**json.loads(row["data"]), "id": row["id"], "protocol": row["protocol"], "status": row["status"],
+                "created_at": row["created_at"], "updated_at": row["updated_at"]}
+        if notes is not None:
+            item["notes"] = [dict(note) for note in notes]
+        return item
+
+    @app.get("/api/public/demands/form")
+    def public_demand_form():
+        # The receipt button opens a chat with the site's public contact number (Settings > WhatsApp).
+        row = connection().execute("SELECT value FROM settings WHERE key='contact_whatsapp'").fetchone()
+        whatsapp = re.sub(r"\D", "", row[0]) if row else ""
+        response = jsonify(open=demands_open(), whatsapp=whatsapp if re.fullmatch(r"[1-9][0-9]{9,14}", whatsapp) else "",
+                           **{key: value for key, value in demand_options().items() if key != "status"})
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @app.post("/api/public/demands")
+    def submit_demand():
+        require_origin()
+        rate_limit("demand", 20, 3600)
+        if not demands_open():
+            raise APIError("O canal de demandas está fechado no momento.", 409)
+        raw = request.form.get("data", "")
+        try:
+            source = json.loads(raw)
+        except ValueError:
+            source = None
+        if not isinstance(source, dict):
+            raise APIError("Envie os dados do formulário.")
+        allowed = {"name", "phone", "enterprise", "city", "location", "category", "title", "description", "urgency", "consent"}
+        if set(source) - allowed:
+            raise APIError("O formulário contém campos desconhecidos.")
+        if source.get("consent") is not True:
+            raise APIError("Confirme que podemos entrar em contato sobre esta demanda.")
+        data = {
+            "name": text_field(source.get("name", ""), "nome", 120, required=True),
+            "phone": demand_phone(source.get("phone", "")),
+            "enterprise": text_field(source.get("enterprise", ""), "empreendimento", 120),
+            "city": text_field(source.get("city", ""), "cidade", 60, required=True),
+            "location": text_field(source.get("location", ""), "local", 200),
+            "category": source.get("category"),
+            "title": text_field(source.get("title", ""), "resumo da demanda", 120, required=True),
+            "description": text_field(source.get("description", ""), "descrição", 3000, required=True),
+            "urgency": source.get("urgency") or "media",
+        }
+        if len(data["name"]) < 3:
+            raise APIError("Informe seu nome completo.")
+        if data["city"] not in DEMAND_CITIES:
+            raise APIError("Escolha a cidade da demanda.")
+        if data["category"] not in DEMAND_CATEGORIES:
+            raise APIError("Escolha o tipo da demanda.")
+        if data["urgency"] not in DEMAND_URGENCY:
+            raise APIError("Escolha a urgência da demanda.")
+        if len(data["description"]) < 15:
+            raise APIError("Conte um pouco mais sobre a demanda (pelo menos 15 caracteres).")
+        files = [item for item in request.files.getlist("photos") if item and item.filename]
+        if len(files) > DEMAND_PHOTOS:
+            raise APIError(f"Envie no máximo {DEMAND_PHOTOS} fotos.")
+        encoded = [demand_photo(item) for item in files]
+        folder = g.app_data / "demand-photos"
+        names = []
+        try:
+            for contents in encoded:
+                name = secrets.token_hex(16) + ".webp"
+                (folder / name).write_bytes(contents)
+                names.append(name)
+            data.update(photos=names, priority=data["urgency"], assigned_to="")
+            year = datetime.now(ZoneInfo("America/Fortaleza")).year
+            db = connection()
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                sequence = db.execute("SELECT COUNT(*) FROM demands WHERE protocol LIKE ?", (f"DEM-{year}-%",)).fetchone()[0] + 1
+                protocol = f"DEM-{year}-{sequence:04d}"
+                demand_id = secrets.token_hex(12)
+                now = utc_now()
+                db.execute("INSERT INTO demands(id,protocol,data,status,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                           (demand_id, protocol, json.dumps(data, ensure_ascii=False), "nova", now, now))
+                db.execute("INSERT INTO demand_notes(demand_id,kind,body,author,created_at) VALUES (?,?,?,?,?)",
+                           (demand_id, "status", "Demanda recebida pelo formulário.", "Formulário", now))
+        except Exception:
+            for name in names:
+                (folder / name).unlink(missing_ok=True)
+            raise
+        return jsonify(ok=True, protocol=protocol), 201
+
+    @app.get("/api/admin/demands")
+    @authenticated
+    def admin_demands():
+        db = connection()
+        rows = db.execute("SELECT * FROM demands WHERE deleted=0 ORDER BY created_at DESC").fetchall()
+        counts = dict(db.execute("SELECT demand_id, COUNT(*) FROM demand_notes WHERE kind='note' GROUP BY demand_id").fetchall())
+        items = [{**demand_item(row), "note_count": counts.get(row["id"], 0)} for row in rows]
+        return jsonify(demands=items, open=demands_open(), link=demands_link(), **demand_options())
+
+    @app.get("/api/admin/demands/<demand_id>")
+    @authenticated
+    def admin_demand(demand_id):
+        row = demand_row(demand_id)
+        notes = connection().execute(
+            "SELECT id, kind, body, author, created_at FROM demand_notes WHERE demand_id=? ORDER BY created_at, id", (demand_id,)).fetchall()
+        return jsonify(demand_item(row, notes))
+
+    @app.patch("/api/admin/demands/<demand_id>")
+    @authenticated
+    def update_demand(demand_id):
+        source = payload()
+        if set(source) - {"status", "priority", "assigned_to", "note"}:
+            raise APIError("O formulário contém campos desconhecidos.")
+        author = g.session["username"] or "Equipe"
+        db = connection()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = demand_row(demand_id)
+            data, status = json.loads(row["data"]), row["status"]
+            history = []
+            if "status" in source and source["status"] != status:
+                if source["status"] not in DEMAND_STATUS:
+                    raise APIError("Escolha uma situação válida.")
+                history.append(("status", f"Situação: {DEMAND_STATUS[status]} → {DEMAND_STATUS[source['status']]}"))
+                status = source["status"]
+            if "priority" in source and source["priority"] != data.get("priority"):
+                if source["priority"] not in DEMAND_URGENCY:
+                    raise APIError("Escolha uma prioridade válida.")
+                history.append(("status", f"Prioridade: {DEMAND_URGENCY[source['priority']]}"))
+                data["priority"] = source["priority"]
+            if "assigned_to" in source:
+                assigned = text_field(source["assigned_to"], "encaminhada para", 160)
+                if assigned != data.get("assigned_to", ""):
+                    history.append(("status", f"Encaminhada para: {assigned}" if assigned else "Encaminhamento removido"))
+                    data["assigned_to"] = assigned
+            note = text_field(source.get("note", ""), "anotação", 2000)
+            if note:
+                history.append(("note", note))
+            if not history:
+                return jsonify(demand_item(row))
+            now = utc_now()
+            db.execute("UPDATE demands SET data=?, status=?, updated_at=? WHERE id=?",
+                       (json.dumps(data, ensure_ascii=False), status, now, demand_id))
+            for kind, body in history:
+                db.execute("INSERT INTO demand_notes(demand_id,kind,body,author,created_at) VALUES (?,?,?,?,?)",
+                           (demand_id, kind, body, author, now))
+            audit("update", f"demands:{demand_id}")
+        return admin_demand(demand_id)
+
+    @app.delete("/api/admin/demands/<demand_id>")
+    @authenticated
+    def delete_demand(demand_id):
+        db = connection()
+        with db:
+            demand_row(demand_id)
+            db.execute("UPDATE demands SET deleted=1, updated_at=? WHERE id=?", (utc_now(), demand_id))
+            audit("delete", f"demands:{demand_id}")
+        return jsonify(ok=True)
+
+    @app.patch("/api/admin/demands-settings")
+    @authenticated
+    def demand_settings():
+        source = payload()
+        if set(source) != {"open"} or not isinstance(source["open"], bool):
+            raise APIError("Informe se o formulário fica aberto ou fechado.")
+        db = connection()
+        with db:
+            db.execute("INSERT INTO metadata VALUES ('demands_open', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       ("1" if source["open"] else "0",))
+            audit("open" if source["open"] else "close", "demands")
+        return jsonify(open=source["open"])
+
+    @app.get("/api/admin/demand-photos/<filename>")
+    @authenticated
+    def demand_photo_file(filename):
+        if not DEMAND_PHOTO_NAME.fullmatch(filename):
+            raise APIError("Foto não encontrada.", 404)
+        if not connection().execute(
+                "SELECT 1 FROM demands, json_each(demands.data, '$.photos') AS photo WHERE deleted=0 AND photo.value=?",
+                (filename,)).fetchone():
+            raise APIError("Foto não encontrada.", 404)
+        response = send_from_directory(g.app_data / "demand-photos", filename, mimetype="image/webp", max_age=0)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.get("/api/admin/demands/qr.<extension>")
+    @authenticated
+    def demands_qr(extension):
+        if extension not in {"svg", "png"}:
+            raise APIError("Não encontrado.", 404)
+        import segno
+        code = segno.make(demands_link(), error="m")
+        buffer = io.BytesIO()
+        if extension == "svg":
+            code.save(buffer, kind="svg", scale=10, border=2, dark="#13231b", light="#ffffff", xmldecl=False)
+        else:
+            code.save(buffer, kind="png", scale=24, border=2, dark="#13231b", light="#ffffff")
+        response = app.response_class(buffer.getvalue(), mimetype="image/svg+xml" if extension == "svg" else "image/png")
+        if request.args.get("download") == "1":
+            response.headers["Content-Disposition"] = f'attachment; filename="qrcode-demandas.{extension}"'
+        return response
+
     @app.get("/api/health")
     def health():
         connection().execute("SELECT 1").fetchone()
@@ -1293,6 +1584,10 @@ def create_app(test_config=None):
     @app.get("/pesquisa/")
     def survey_page():
         return send_from_directory(app.config["SITE_ROOT"] / "pesquisa", "index.html")
+
+    @app.get("/demandas/")
+    def demands_page():
+        return send_from_directory(app.config["SITE_ROOT"] / "demandas", "index.html")
 
     @app.get("/<directory>/<path:filename>")
     def public_asset(directory, filename):

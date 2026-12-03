@@ -16,10 +16,11 @@
     settings: { title: 'Configurações', description: 'Gerencie as inscrições da capela, os textos e os contatos do site.' },
     rsvps: { title: 'Confirmações', description: 'Inscrições nos projetos e presenças nos eventos.' },
     surveys: { title: 'Pesquisas', description: 'Formulários anônimos com QR code e gráficos das respostas.' },
+    demands: { title: 'Demandas', description: 'O que os empresários pediram, para quem foi encaminhado e em que pé está.' },
   };
   const projectLabels = { idea: 'Ideia', planning: 'Em planejamento', in_progress: 'Em andamento', completed: 'Concluído' };
   const confirmationDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Fortaleza' });
-  let csrf = '', data = {}, stats = {}, currentView = new URLSearchParams(location.search).has('pesquisa') ? 'surveys' : 'overview', editing = null, editorDirty = false, uploadBusy = false, deleting = false;
+  let csrf = '', data = {}, stats = {}, currentView = new URLSearchParams(location.search).has('pesquisa') ? 'surveys' : new URLSearchParams(location.search).has('demanda') ? 'demands' : 'overview', editing = null, editorDirty = false, uploadBusy = false, deleting = false;
   let confirmationsRequest = null;
   let projectSignupsRequest = null;
   let latestConfirmations = null;
@@ -44,8 +45,8 @@
     return payload;
   }
   function notify(text, error = false) { const el = $('#app-status'); el.textContent = text; el.classList.toggle('error', error); }
-  function showLogin() { $('#boot').hidden = true; $('#admin-view').hidden = true; $('#login-view').hidden = false; if ($('#editor').open) $('#editor').close(); if ($('#confirm-dialog').open) $('#confirm-dialog').close(); if (signupDialog.open) signupDialog.close(); if (rsvpDialog?.open) rsvpDialog.close(); if (signupDialogEl?.open) signupDialogEl.close(); clearConfirmations(); data = {}; }
-  window.TiagoAdmin = { api: (...args) => api(...args), notify: (...args) => notify(...args), ask: (...args) => askConfirmation(...args) };
+  function showLogin() { $('#boot').hidden = true; $('#admin-view').hidden = true; $('#login-view').hidden = false; if ($('#editor').open) $('#editor').close(); if ($('#confirm-dialog').open) $('#confirm-dialog').close(); if (signupDialog.open) signupDialog.close(); if (rsvpDialog?.open) rsvpDialog.close(); if (signupDialogEl?.open) signupDialogEl.close(); $$('dialog[open]').forEach(dialog => dialog.close()); clearConfirmations(); data = {}; }
+  window.TiagoAdmin = { api: (...args) => api(...args), notify: (...args) => notify(...args), ask: (...args) => askConfirmation(...args), print: (...args) => printPdfReport(...args), phone: (...args) => formatPhone(...args) };
   async function loadData() { data = await api('/api/admin/content'); }
   async function showAdmin() {
     await loadData();
@@ -62,6 +63,7 @@
     $('#overview-panel').hidden = view !== 'overview'; $('#records-panel').hidden = !kinds[view]; $('#settings-panel').hidden = view !== 'settings'; $('#add-item').hidden = !kinds[view];
     $('#rsvps-panel').hidden = view !== 'rsvps';
     $('#surveys-panel').hidden = view !== 'surveys';
+    $('#demands-panel').hidden = view !== 'demands';
     const page = kinds[view] || pages[view];
     $('#view-title').textContent = page.title;
     $('#view-description').textContent = page.description;
@@ -77,6 +79,7 @@
     } else if (view === 'overview') renderOverview();
     else if (view === 'rsvps') loadConfirmations();
     else if (view === 'surveys') window.TiagoSurveys?.show();
+    else if (view === 'demands') window.TiagoDemands?.show();
     else fillSettings();
   }
   function clearConfirmations() {

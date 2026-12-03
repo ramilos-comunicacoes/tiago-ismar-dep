@@ -8,9 +8,10 @@
   <title>Tiago Ismar · Meu espaço</title>
   <link rel="icon" href="/assets/personal-favicon.svg?v=8">
   <link rel="stylesheet" href="/css/fonts.css">
-  <link rel="stylesheet" href="/admin/admin.css?v=6">
-  <script src="/admin/admin.js?v=9" defer></script>
+  <link rel="stylesheet" href="/admin/admin.css?v=7">
+  <script src="/admin/admin.js?v=10" defer></script>
   <script src="/admin/surveys.js?v=2" defer></script>
+  <script src="/admin/demands.js?v=1" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">Ir para o conteúdo</a>
@@ -34,7 +35,7 @@
   </main>
   <div id="admin-view" class="admin-layout" hidden>
     <header class="app-header"><a href="/admin/" aria-label="Painel Tiago Ismar"><img class="brand" src="/assets/brand/tiago-ismar-logo-light.svg?v=8" alt="Tiago Ismar" width="588" height="124"></a><div><a href="/" target="_blank" rel="noopener" class="header-link">Ver site <svg aria-hidden="true"><use href="/assets/icons/lucide.svg#arrow-up-right"></use></svg></a><button id="logout" class="header-link" type="button">Sair</button></div></header>
-    <aside class="sidebar"><p class="eyebrow">MEU ESPAÇO</p><nav aria-label="Administração" id="admin-nav"><button type="button" data-view="overview" aria-current="page">Visão geral</button><button type="button" data-view="companies">Empresas</button><button type="button" data-view="catalog_items">Catálogos</button><button type="button" data-view="events">Eventos</button><button type="button" data-view="rsvps">Confirmações</button><button type="button" data-view="surveys">Pesquisas</button><button type="button" data-view="projects">Projetos</button><button type="button" data-view="partners">Parceiros por cidade</button><button type="button" data-view="settings">Configurações</button></nav><p class="sidebar-note">A serra em movimento.<br>O conteúdo nas suas mãos.</p></aside>
+    <aside class="sidebar"><p class="eyebrow">MEU ESPAÇO</p><nav aria-label="Administração" id="admin-nav"><button type="button" data-view="overview" aria-current="page">Visão geral</button><button type="button" data-view="companies">Empresas</button><button type="button" data-view="catalog_items">Catálogos</button><button type="button" data-view="events">Eventos</button><button type="button" data-view="rsvps">Confirmações</button><button type="button" data-view="surveys">Pesquisas</button><button type="button" data-view="demands">Demandas</button><button type="button" data-view="projects">Projetos</button><button type="button" data-view="partners">Parceiros por cidade</button><button type="button" data-view="settings">Configurações</button></nav><p class="sidebar-note">A serra em movimento.<br>O conteúdo nas suas mãos.</p></aside>
     <main id="workspace" tabindex="-1">
       <div class="workspace-heading"><div><p id="view-kicker" class="eyebrow">TIAGO ISMAR</p><h1 id="view-title">Visão geral</h1><p id="view-description">Um olhar sobre o seu site.</p></div><button id="add-item" class="primary" type="button" hidden>Novo cadastro <svg aria-hidden="true"><use href="/assets/icons/lucide.svg#arrow-up-right"></use></svg></button></div>
       <p id="app-status" role="status" aria-live="polite"></p>
@@ -47,6 +48,23 @@
       <section id="surveys-panel" hidden aria-label="Pesquisas anônimas">
         <div class="rsvp-toolbar"><p id="surveys-status" class="muted" role="status"></p><div class="toolbar-actions"><button id="new-survey" class="primary" type="button">Nova pesquisa</button><button id="refresh-surveys" class="secondary" type="button">Atualizar</button></div></div>
         <div id="surveys-list" class="survey-cards"></div>
+      </section>
+      <section id="demands-panel" hidden aria-label="Demandas dos empresários">
+        <div class="demand-channel">
+          <div class="demand-channel-copy"><span id="demands-open-state" class="survey-state">…</span><h2>Formulário de demandas</h2><a id="demands-link" class="survey-link" target="_blank" rel="noopener"></a></div>
+          <div class="toolbar-actions"><button id="demands-qr" class="secondary" type="button">QR code</button><button id="demands-copy" class="secondary" type="button">Copiar link</button><button id="demands-toggle" class="secondary" type="button">Fechar formulário</button></div>
+        </div>
+        <div id="demand-metrics" class="metrics demand-metrics"></div>
+        <div id="demand-categories" class="demand-categories" aria-label="Demandas por tipo"></div>
+        <div class="filters demand-filters">
+          <label>Buscar<input id="demand-search" type="search" placeholder="Nome, empreendimento, protocolo ou assunto"></label>
+          <label>Situação<select id="demand-status"><option value="open">Em aberto</option><option value="">Todas</option></select></label>
+          <label>Tipo<select id="demand-category"><option value="">Todos os tipos</option></select></label>
+          <label>Cidade<select id="demand-city"><option value="">Todas as cidades</option></select></label>
+          <label>Prioridade<select id="demand-priority"><option value="">Todas</option></select></label>
+        </div>
+        <div class="rsvp-toolbar"><p id="demands-status" class="muted" role="status"></p><div class="toolbar-actions"><button id="export-demands-pdf" class="secondary" type="button">Exportar PDF</button><button id="refresh-demands" class="secondary" type="button">Atualizar</button></div></div>
+        <div id="demands-list" class="demand-list"></div>
       </section>
       <section id="settings-panel" hidden>
       <form id="chapel-limit-form" class="settings-card">
@@ -116,5 +134,14 @@
       <footer class="editor-actions"><button type="button" id="cancel-survey-editor" class="secondary">Cancelar</button><button type="submit" id="save-survey" class="primary">Salvar pesquisa</button></footer>
     </form>
   </dialog>
+  <dialog id="demand-dialog" aria-labelledby="demand-dialog-title">
+    <header class="dialog-heading"><div><p class="eyebrow" id="demand-dialog-kicker">DEMANDA</p><h2 id="demand-dialog-title"></h2></div><button id="close-demand-dialog" class="round" type="button" aria-label="Fechar demanda"><svg aria-hidden="true"><use href="/assets/icons/lucide.svg#x"></use></svg></button></header>
+    <div id="demand-dialog-body" class="demand-detail"></div>
+  </dialog>
+  <dialog id="demand-qr" aria-labelledby="demand-qr-title">
+    <header class="dialog-heading"><div><p class="eyebrow">QR CODE</p><h2 id="demand-qr-title">Canal de demandas</h2></div><button id="close-demand-qr" class="round" type="button" aria-label="Fechar QR code"><svg aria-hidden="true"><use href="/assets/icons/lucide.svg#x"></use></svg></button></header>
+    <div class="qr-body"><img id="demand-qr-image" alt="QR code do formulário de demandas" width="320" height="320"><p class="qr-link"><a id="demand-qr-link" target="_blank" rel="noopener"></a></p><div class="toolbar-actions"><a class="primary" href="/api/admin/demands/qr.png?download=1" download>Baixar PNG</a><a class="secondary" href="/api/admin/demands/qr.svg?download=1" download>Baixar SVG</a></div></div>
+  </dialog>
+  <datalist id="demand-sectors"><option value="Secretaria de Infraestrutura"><option value="Secretaria de Turismo"><option value="Secretaria de Desenvolvimento Econômico"><option value="Secretaria do Meio Ambiente"><option value="Secretaria de Educação"><option value="SINE / Emprego"><option value="SEBRAE"><option value="SENAC"><option value="CDL"><option value="Associação Comercial"><option value="Polícia / Segurança"><option value="Equipe Tiago Ismar"></datalist>
 </body>
 </html>
